@@ -188,6 +188,8 @@ entities:
   - device_tracker.person1
 ```
 
+<!-- ha-marketplace:exclude-start -->
+
 ## Development
 
 <details>
@@ -230,6 +232,8 @@ entities:
     ```
 
 </details>
+
+<!-- ha-marketplace:exclude-end -->
 
 ---
 
