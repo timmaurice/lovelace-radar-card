@@ -915,13 +915,20 @@ describe('RadarCard', () => {
         .mockImplementation(() => {});
 
       element.hass = hass;
-      element.setConfig({ ...config, animation_enabled: true });
+      const edited = { ...config, animation_enabled: true };
+      element.setConfig(edited);
       element.editMode = true;
       await element.updateComplete;
 
       renderSpy.mockClear();
 
-      window.dispatchEvent(new CustomEvent('radar-card-test-animation'));
+      // The editor of another radar card on the same dashboard.
+      window.dispatchEvent(
+        new CustomEvent('radar-card-test-animation', { detail: { config: { ...edited, title: 'Other card' } } }),
+      );
+      expect(renderSpy).not.toHaveBeenCalled();
+
+      window.dispatchEvent(new CustomEvent('radar-card-test-animation', { detail: { config: edited } }));
       expect(renderSpy).toHaveBeenCalledWith(true);
     });
   });
@@ -2233,10 +2240,11 @@ describe('RadarCard', () => {
         '_renderRadarChart',
       ).mockImplementation(() => {});
       element.hass = hass;
-      element.setConfig({ ...config, animation_enabled: true, animation_duration: 500 });
+      const edited = { ...config, animation_enabled: true, animation_duration: 500 };
+      element.setConfig(edited);
       await element.updateComplete;
 
-      window.dispatchEvent(new Event('radar-card-test-animation'));
+      window.dispatchEvent(new CustomEvent('radar-card-test-animation', { detail: { config: edited } }));
       await element.updateComplete;
 
       element.remove();

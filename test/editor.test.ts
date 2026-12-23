@@ -230,6 +230,16 @@ describe('RadarCardEditor', () => {
     expect(element.shadowRoot!.querySelectorAll('.entity-row')).toHaveLength(1);
   });
 
+  it('says which card the animation test is for', async () => {
+    const config = { type: 'custom:radar-card', entities: ['device_tracker.test'] };
+    element.setConfig(config);
+    await element.updateComplete;
+    const spy = vi.fn();
+    window.addEventListener('radar-card-test-animation', spy, { once: true });
+    element.shadowRoot!.querySelector<HTMLElement>('.duration-with-test-button ha-button')!.click();
+    expect((spy.mock.calls[0][0] as CustomEvent).detail).toEqual({ config });
+  });
+
   describe('Duplicate resource registration', () => {
     it('should not throw when the editor module is evaluated a second time', async () => {
       vi.resetModules();

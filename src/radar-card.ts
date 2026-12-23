@@ -111,7 +111,10 @@ export class RadarCard extends LitElement implements LovelaceCard {
 
   private _unsubscribeMarkers?: () => void;
 
-  private _runTestAnimation = (): void => {
+  private _runTestAnimation = (ev: Event): void => {
+    // Every radar card on the page hears this; only the one being edited answers.
+    const { config } = (ev as CustomEvent<{ config: RadarCardConfig }>).detail;
+    if (JSON.stringify(config) !== JSON.stringify(this._config)) return;
     if (this.editMode && this._config.animation_enabled !== false) {
       this._renderRadarChart(true);
       this._isTestingAnimation = true;

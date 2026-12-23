@@ -416,7 +416,7 @@ export class RadarCardEditor extends LitElement implements LovelaceCardEditor {
   }
 
   private _testAnimation(): void {
-    fireEvent(this, 'radar-card-test-animation');
+    fireEvent(this, 'radar-card-test-animation', { config: this._config });
   }
 
   private _editEntity(index: number): void {
