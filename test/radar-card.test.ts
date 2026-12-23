@@ -1728,6 +1728,25 @@ describe('RadarCard', () => {
       expect(element.shadowRoot!.querySelectorAll('.skipped-entity')).toHaveLength(0);
     });
 
+    it('should ignore entries that name no entity', async () => {
+      hass.states['device_tracker.fine'] = {
+        entity_id: 'device_tracker.fine',
+        state: 'not_home',
+        attributes: { latitude: 52.53, longitude: 13.41, friendly_name: 'Fine' },
+      } as HassEntity;
+      const entities = [null, 'device_tracker.fine', { entity: '' }] as RadarCardConfig['entities'];
+      element = document.createElement('radar-card') as RadarCard;
+      document.body.appendChild(element);
+      element.hass = hass;
+      element.setConfig({ ...config, entities });
+      await element.updateComplete;
+      element.hass = { ...hass }; // the redraw guard reads the entries too
+      await element.updateComplete;
+
+      expect(element.shadowRoot!.querySelectorAll('g.entity-group')).toHaveLength(1);
+      expect(element.shadowRoot!.querySelector('.skipped-entities')).toBeNull();
+    });
+
     it('should keep quiet when every entity is fine', async () => {
       await setup(['device_tracker.ok']);
 

@@ -6,6 +6,7 @@ import {
   LovelaceCard,
   LovelaceCardEditor,
   RadarCardConfig,
+  RadarCardEntityConfig,
   RadarMarker,
   RadarZone,
 } from './types.js';
@@ -127,6 +128,13 @@ export class RadarCard extends LitElement implements LovelaceCard {
   /** The language distances and numbers are written in. */
   private get _locale(): string {
     return this.hass?.locale?.language || this.hass?.language || 'en';
+  }
+
+  /** The configured entities as objects, without entries that name no entity (an empty YAML list item). */
+  private get _entities(): RadarCardEntityConfig[] {
+    return this._config.entities
+      .map((entity) => (typeof entity === 'string' ? { entity } : entity))
+      .filter((entity) => !!entity?.entity && typeof entity.entity === 'string');
   }
 
   public setConfig(config: RadarCardConfig): void {
@@ -915,8 +923,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
 
   private _activatePoint(d: RadarPoint): void {
     if (d.entity_id && !d.isMarker) {
-      const entityConf = this._config.entities.find((e) => (typeof e === 'string' ? e : e.entity) === d.entity_id);
-      const tapAction = typeof entityConf !== 'string' ? entityConf?.tap_action : undefined;
+      const tapAction = this._entities.find((e) => e.entity === d.entity_id)?.tap_action;
 
       if (tapAction && tapAction.action !== 'default') {
         // The frontend runs the action itself, so every type the action
@@ -1209,13 +1216,9 @@ export class RadarCard extends LitElement implements LovelaceCard {
     const home = this._getCenterCoords();
     if (!home) return;
 
-    const normalizedEntities = this._config.entities.map((entity) =>
-      typeof entity === 'string' ? { entity } : entity,
-    );
-
     const skipped: SkippedEntity[] = [];
 
-    const entityPoints = normalizedEntities
+    const entityPoints = this._entities
       .map((entityConf): RadarPoint | null => {
         const entityId = entityConf.entity;
         const stateObj = this.hass.states[entityId];
@@ -1510,7 +1513,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
     }
 
     const ids = new Set<string>();
-    for (const entity of this._config.entities) ids.add(typeof entity === 'string' ? entity : entity.entity);
+    for (const { entity } of this._entities) ids.add(entity);
     if (this._config.center_entity) ids.add(this._config.center_entity);
     if (this._config.location_zone_entity) ids.add(this._config.location_zone_entity);
     for (const id of ids) {

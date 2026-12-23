@@ -356,7 +356,10 @@ export class RadarCardEditor extends LitElement implements LovelaceCardEditor {
   }
 
   private _getEntities(): RadarCardEntityConfig[] {
-    return this._config.entities?.map((entity) => (typeof entity === 'string' ? { entity } : entity)) || [];
+    return (
+      this._config.entities?.map((entity) => (typeof entity === 'string' ? { entity } : (entity ?? { entity: '' }))) ||
+      []
+    );
   }
 
   private _addEntity(): void {

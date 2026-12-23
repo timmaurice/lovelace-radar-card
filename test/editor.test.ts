@@ -224,6 +224,12 @@ describe('RadarCardEditor', () => {
     });
   });
 
+  it('opens on a config with an empty list item under entities', async () => {
+    element.setConfig({ type: 'custom:radar-card', entities: [null] as unknown as RadarCardConfig['entities'] });
+    await element.updateComplete;
+    expect(element.shadowRoot!.querySelectorAll('.entity-row')).toHaveLength(1);
+  });
+
   describe('Duplicate resource registration', () => {
     it('should not throw when the editor module is evaluated a second time', async () => {
       vi.resetModules();
