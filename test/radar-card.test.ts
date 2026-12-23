@@ -2445,6 +2445,32 @@ describe('RadarCard', () => {
       });
     });
 
+    it('should follow a changed zone icon and take it as plain text', async () => {
+      const park = hass.states['zone.park'];
+      const withIcon = (icon?: string): HomeAssistant['states'] => ({
+        ...hass.states,
+        'device_tracker.tester': {
+          entity_id: 'device_tracker.tester',
+          state: 'not_home',
+          attributes: { latitude: 52.55, longitude: 13.41 },
+        },
+        'zone.park': { ...park, attributes: { ...park.attributes, icon } },
+      });
+      element = document.createElement('radar-card') as RadarCard;
+      document.body.appendChild(element);
+      element.hass = { ...hass, states: withIcon('mdi:tree') };
+      element.setConfig({ ...config, entities: ['device_tracker.tester'], show_zones: true });
+      await element.updateComplete;
+      const icon = () => element.shadowRoot!.querySelector('g.zone-group ha-icon')!.getAttribute('icon');
+      expect(icon()).toBe('mdi:tree');
+
+      for (const next of ['mdi:pine-tree', 'mdi:"quoted"', undefined]) {
+        element.hass = { ...hass, states: withIcon(next) };
+        await element.updateComplete;
+        expect(icon()).toBe(next ?? null);
+      }
+    });
+
     it('should ignore home assistant zones natively when explicitly deactivated', async () => {
       // Inject device_tracker mock to prevent early return block
       hass.states['device_tracker.tester'] = {

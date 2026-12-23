@@ -701,11 +701,14 @@ export class RadarCard extends LitElement implements LovelaceCard {
                 .style('justify-content', 'center')
                 .style('align-items', 'center')
                 .style('opacity', '0.5')
-                .html((d) => (d.icon ? `<ha-icon icon="${d.icon}" style="--mdc-icon-size: 16px;"></ha-icon>` : '')),
+                .append('ha-icon')
+                .style('--mdc-icon-size', '16px'),
             ),
         (update) => update,
         (exit) => exit.remove(),
       );
+
+    zoneGroup.select('ha-icon').attr('icon', (d) => d.icon ?? null);
 
     if (animate) {
       zoneGroup
