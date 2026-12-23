@@ -151,17 +151,14 @@ export interface RadarMarker {
   name: string;
   icon?: string;
   color?: string;
-  isEditing?: boolean;
 }
 
 export interface RadarZone {
   entity_id: string;
-  name: string;
   distance: number;
   azimuth: number;
   radius: number;
   icon?: string;
-  color?: string;
 }
 
 /** The parts of HA's Web Awesome `ha-dialog` (2026.3+) the card relies on. */
