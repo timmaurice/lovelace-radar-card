@@ -5,6 +5,7 @@ import {
   HomeAssistant,
   LovelaceCard,
   LovelaceCardEditor,
+  NumberFormat,
   RadarCardConfig,
   RadarCardEntityConfig,
   RadarMarker,
@@ -125,9 +126,13 @@ export class RadarCard extends LitElement implements LovelaceCard {
     }
   };
 
-  /** The language distances and numbers are written in. */
+  /** The language dates and, unless the user's number format says otherwise, distances are written in. */
   private get _locale(): string {
     return this.hass?.locale?.language || this.hass?.language || 'en';
+  }
+
+  private get _numberStyle(): { locale: string; numberFormat?: NumberFormat } {
+    return { locale: this._locale, numberFormat: this.hass?.locale?.number_format };
   }
 
   /** The configured entities as objects, without entries that name no entity (an empty YAML list item). */
@@ -265,7 +270,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
   }
 
   private _getSinglePointTooltipContent(point: RadarPoint, distanceUnit: string): TemplateResult {
-    const distanceStr = formatDistance(point.distance, distanceUnit, { locale: this._locale });
+    const distanceStr = formatDistance(point.distance, distanceUnit, this._numberStyle);
     return html`
       <strong>${point.name || point.entity_id}</strong><br />
       ${localize(this.hass, 'component.radar-card.card.distance')}: ${distanceStr}<br />
@@ -281,7 +286,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
   }
 
   private _getPointAccessibleLabel(point: RadarPoint, distanceUnit: string): string {
-    const distanceStr = formatDistance(point.distance, distanceUnit, { locale: this._locale });
+    const distanceStr = formatDistance(point.distance, distanceUnit, this._numberStyle);
     const name = point.name || point.entity_id;
     const distanceLabel = localize(this.hass, 'component.radar-card.card.distance');
     const azimuthLabel = localize(this.hass, 'component.radar-card.card.azimuth');
@@ -531,7 +536,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
 
     if (this._config.show_grid_labels !== false) {
       const labels = gridCircles.map((d) =>
-        formatDistance(d, distanceUnit, { removeIntegerDecimals: true, locale: this._locale }),
+        formatDistance(d, distanceUnit, { ...this._numberStyle, removeIntegerDecimals: true }),
       );
       const units = labels.map((l) => l.split(' ')[1]);
 
@@ -1020,7 +1025,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
             <button type="button" class="point-chooser-item" @click=${() => this._chooseCoincidentPoint(point)}>
               <span class="point-chooser-name">${point.name || point.entity_id}</span>
               <span class="point-chooser-distance"
-                >${formatDistance(point.distance, distanceUnit, { locale: this._locale })}</span
+                >${formatDistance(point.distance, distanceUnit, this._numberStyle)}</span
               >
             </button>
           `,
@@ -1075,7 +1080,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
                   <span class="legend-name">${point.name}</span>${
                     showDistance
                       ? html` <span class="legend-distance"
-                          >(${formatDistance(point.distance, distanceUnit, { locale: this._locale })})</span
+                          >(${formatDistance(point.distance, distanceUnit, this._numberStyle)})</span
                         >`
                       : nothing
                   }${
@@ -1505,6 +1510,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
     if (
       previous.language !== next.language ||
       previous.locale?.language !== next.locale?.language ||
+      previous.locale?.number_format !== next.locale?.number_format ||
       previous.config?.latitude !== next.config?.latitude ||
       previous.config?.longitude !== next.config?.longitude ||
       previous.config?.unit_system?.length !== next.config?.unit_system?.length

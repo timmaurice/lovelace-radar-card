@@ -10,9 +10,12 @@ export interface ActionConfig {
   [key: string]: unknown;
 }
 
+export type NumberFormat =
+  'language' | 'system' | 'comma_decimal' | 'decimal_comma' | 'quote_decimal' | 'space_comma' | 'none';
+
 export interface FrontendLocaleData {
   language: string;
-  number_format: 'comma_decimal' | 'decimal_comma' | 'space_comma' | 'system';
+  number_format: NumberFormat;
   time_format: '12' | '24' | 'system' | 'am_pm';
   // You can expand this with more properties if needed
 }

@@ -1899,7 +1899,7 @@ describe('RadarCard', () => {
 
     it("should write the distance the way the reader's language writes it", async () => {
       hass.language = 'de';
-      hass.locale = { ...hass.locale, language: 'de' };
+      hass.locale = { ...hass.locale, language: 'de', number_format: 'language' };
       hass.states['device_tracker.test_device'].attributes.latitude = 52.5317;
 
       element = document.createElement('radar-card') as RadarCard;
@@ -2184,6 +2184,13 @@ describe('RadarCard', () => {
         config: { ...hass.config, unit_system: { length: 'mi' } },
       } as Partial<HomeAssistant>);
       expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('should redraw when the number format changes', async () => {
+      const spy = await mount();
+      await push({ locale: { ...hass.locale, number_format: 'decimal_comma' } });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(element.shadowRoot!.querySelector('.legend-distance')!.textContent).toBe('(1,16 km)');
     });
 
     it('should only follow zones when the overlay is on', async () => {

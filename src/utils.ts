@@ -1,4 +1,4 @@
-import type { HomeAssistant } from './types.js';
+import type { HomeAssistant, NumberFormat } from './types.js';
 
 /**
  * Dispatches a custom event with an optional detail value.
@@ -69,15 +69,33 @@ export function getAzimuth(lat1: number, lon1: number, lat2: number, lon2: numbe
   return brng;
 }
 
+interface NumberStyle {
+  locale?: string;
+  numberFormat?: NumberFormat;
+}
+
+/** The locales Home Assistant's own cards use for the number format a user picked in the profile. */
+const NUMBER_FORMAT_LOCALES: Partial<Record<NumberFormat, string>> = {
+  comma_decimal: 'en-US',
+  decimal_comma: 'de',
+  space_comma: 'fr',
+  quote_decimal: 'de-CH',
+  none: 'en-US',
+};
+
 /**
- * Formats a number the way the reader's language writes it, so a German card
- * shows "1,30 km" rather than the "1.30 km" `toFixed` hands out regardless of
- * locale. The fallback is English rather than the runtime default: the card
- * always knows Home Assistant's language, and an unset locale must not make the
- * output depend on the machine the browser happens to run on.
+ * Formats a number the way the user's number format setting asks for, else the
+ * way the reader's language writes it, so a German card shows "1,30 km" rather
+ * than the "1.30 km" `toFixed` hands out regardless of locale. The fallback is
+ * English rather than the runtime default: the card always knows Home
+ * Assistant's language, and an unset locale must not make the output depend on
+ * the machine the browser happens to run on.
  */
-function formatNumber(value: number, fractionDigits: number, locale?: string): string {
-  return new Intl.NumberFormat(locale || 'en', {
+function formatNumber(value: number, fractionDigits: number, { locale, numberFormat }: NumberStyle = {}): string {
+  const numberLocale =
+    numberFormat === 'system' ? undefined : (numberFormat && NUMBER_FORMAT_LOCALES[numberFormat]) || locale || 'en';
+  return new Intl.NumberFormat(numberLocale, {
+    useGrouping: numberFormat !== 'none',
     minimumFractionDigits: fractionDigits,
     maximumFractionDigits: fractionDigits,
   }).format(value);
@@ -88,32 +106,31 @@ function formatNumber(value: number, fractionDigits: number, locale?: string): s
  * Converts to meters or feet for distances less than 1 km/mi.
  * @param distance The distance value.
  * @param unit The unit of measurement ('km' or 'mi').
- * @param options Formatting options, including the locale to format the number in.
+ * @param options Formatting options, including the locale and number format to write the number in.
  * @returns The formatted distance string.
  */
 export function formatDistance(
   distance: number,
   unit: string,
-  options?: { removeIntegerDecimals?: boolean; locale?: string },
+  options?: NumberStyle & { removeIntegerDecimals?: boolean },
 ): string {
-  const locale = options?.locale;
   // Decide on the rounded value, not the raw one. A nominal 1 km comes out of
   // the haversine as 999.998 m, which is still below 1 - so the small-unit
   // branch used to win and print "1000 m" where the reader expects "1.00 km".
   if (unit === 'km') {
     const metres = Math.round(distance * 1000);
-    if (metres < 1000) return `${formatNumber(metres, 0, locale)} m`;
+    if (metres < 1000) return `${formatNumber(metres, 0, options)} m`;
   }
   if (unit === 'mi') {
     const feet = Math.round(distance * 5280);
-    if (feet < 5280) return `${formatNumber(feet, 0, locale)} ft`;
+    if (feet < 5280) return `${formatNumber(feet, 0, options)} ft`;
   }
 
   const rounded = Math.round(distance * 100) / 100;
   if (options?.removeIntegerDecimals && Number.isInteger(rounded)) {
-    return `${formatNumber(rounded, 0, locale)} ${unit}`;
+    return `${formatNumber(rounded, 0, options)} ${unit}`;
   }
-  return `${formatNumber(rounded, 2, locale)} ${unit}`;
+  return `${formatNumber(rounded, 2, options)} ${unit}`;
 }
 
 /**
