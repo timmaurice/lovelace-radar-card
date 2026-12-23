@@ -1199,6 +1199,49 @@ describe('RadarCard', () => {
       expect(markerPath).not.toBeNull();
     });
 
+    describe('changed in another tab', () => {
+      const marker = (name: string): RadarMarker => ({ id: name, latitude: 52.53, longitude: 13.42, name });
+      const stored = (): string[] =>
+        JSON.parse(localStorageMock.getItem('radar-card-markers') || '[]').map((m: RadarMarker) => m.name);
+      const storeBehindTheCard = (...names: string[]): void =>
+        localStorageMock.setItem('radar-card-markers', JSON.stringify(names.map(marker)));
+      const dialogButton = (selector: string): HTMLElement =>
+        element.shadowRoot!.querySelector<HTMLElement>(`ha-dialog-footer ha-button${selector}`)!;
+
+      beforeEach(async () => {
+        storeBehindTheCard('A');
+        element = document.createElement('radar-card') as RadarCard;
+        document.body.appendChild(element);
+        element.hass = hass;
+        element.setConfig({ ...config, enable_markers: true });
+        await element.updateComplete;
+        element.shadowRoot!.querySelector<HTMLElement>('.edit-marker-icon')!.click();
+        await element.updateComplete;
+      });
+
+      it('should keep the marker of the other tab when saving one', async () => {
+        storeBehindTheCard('A', 'B');
+        dialogButton('[slot="primaryAction"]').click();
+        await element.updateComplete;
+        expect(stored()).toEqual(['A', 'B']);
+      });
+
+      it('should keep the marker of the other tab when deleting one', async () => {
+        storeBehindTheCard('A', 'B');
+        dialogButton('.delete').click();
+        await element.updateComplete;
+        expect(stored()).toEqual(['B']);
+      });
+
+      it('should show the marker of the other tab without a reload', async () => {
+        storeBehindTheCard('A', 'B');
+        window.dispatchEvent(new StorageEvent('storage', { key: 'radar-card-markers' }));
+        await element.updateComplete;
+        const names = Array.from(element.shadowRoot!.querySelectorAll('.legend-name')).map((el) => el.textContent);
+        expect(names).toEqual(['A', 'B']);
+      });
+    });
+
     it('should render a marker with a triangle in the legend', async () => {
       const marker: RadarMarker = {
         id: '1',

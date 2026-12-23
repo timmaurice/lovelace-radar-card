@@ -1,8 +1,8 @@
 import { LitElement, TemplateResult, html, css, unsafeCSS, nothing } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import {
+  CustomWindow,
   HomeAssistant,
-  LovelaceCardConfig,
   LovelaceCard,
   LovelaceCardEditor,
   RadarCardConfig,
@@ -22,6 +22,7 @@ if (!window.customElements.get('hex-color-picker')) {
   window.customElements.define('hex-color-picker', class extends HexBase {});
 }
 import { entityDisplayName, getAzimuth, getDistance, fireEvent, formatDistance } from './utils.js';
+import { loadMarkers, onMarkersChanged, updateMarkers } from './marker-storage.js';
 import { ELEMENT_NAME, EDITOR_ELEMENT_NAME } from './constants.js';
 
 const RADAR_CHART_WIDTH = 220;
@@ -40,8 +41,6 @@ const GRID_RING_COUNT = 4;
 // that is acceptable because it is only ever used when there is no real distance to show.
 const MIN_RADAR_MAX_DISTANCE = 0.1;
 
-const MARKER_STORAGE_KEY = 'radar-card-markers';
-
 declare global {
   interface Window {
     customCards?: {
@@ -53,14 +52,6 @@ declare global {
       getEntitySuggestion?: (hass: HomeAssistant, entityId: string) => { config: Record<string, unknown> } | null;
     }[];
   }
-}
-
-interface LovelaceCardHelpers {
-  createCardElement(config: LovelaceCardConfig): Promise<LovelaceCard>;
-}
-
-interface CustomWindow extends Window {
-  loadCardHelpers?: () => Promise<LovelaceCardHelpers>;
 }
 
 export interface RadarPoint {
@@ -113,6 +104,8 @@ export class RadarCard extends LitElement implements LovelaceCard {
   private _testAnimationTimeout?: ReturnType<typeof setTimeout>;
   @state() private _isTestingAnimation = false;
 
+  private _unsubscribeMarkers?: () => void;
+
   private _runTestAnimation = (): void => {
     if (this.editMode && this._config.animation_enabled !== false) {
       this._renderRadarChart(true);
@@ -143,7 +136,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
       throw new Error('You need to define at least one entity or enable markers');
     }
     this._config = config;
-    this._loadMarkers();
+    this._markers = loadMarkers();
   }
 
   public static async getConfigElement(): Promise<LovelaceCardEditor> {
@@ -335,55 +328,21 @@ export class RadarCard extends LitElement implements LovelaceCard {
     }
   }
 
-  private _loadMarkers(): void {
-    try {
-      const storedMarkers = localStorage.getItem(MARKER_STORAGE_KEY);
-      if (storedMarkers) {
-        this._markers = JSON.parse(storedMarkers);
-      } else {
-        this._markers = [];
-      }
-    } catch (e) {
-      console.error('RadarCard: Failed to load markers from localStorage', e);
-      this._markers = [];
-    }
-  }
-
-  private _saveMarkers(newOrUpdatedMarker?: RadarMarker): void {
-    try {
-      const markers = [...this._markers];
-      if (newOrUpdatedMarker) {
-        const index = markers.findIndex((m) => m.id === newOrUpdatedMarker.id);
-        if (index > -1) {
-          markers[index] = newOrUpdatedMarker;
-        } else {
-          markers.push(newOrUpdatedMarker);
-        }
-        this._markers = markers;
-      }
-      localStorage.setItem(MARKER_STORAGE_KEY, JSON.stringify(this._markers));
-      this._calculatePoints();
-      this.requestUpdate();
-      window.dispatchEvent(new CustomEvent('radar-card-markers-updated'));
-    } catch (e) {
-      console.error('RadarCard: Failed to save markers to localStorage', e);
-    }
+  private _saveMarker(marker: RadarMarker): void {
+    updateMarkers((markers) =>
+      markers.some((m) => m.id === marker.id)
+        ? markers.map((m) => (m.id === marker.id ? marker : m))
+        : [...markers, marker],
+    );
   }
 
   private _deleteMarker(markerId: string): void {
-    this._markers = this._markers.filter((m) => m.id !== markerId);
-    this._saveMarkers();
+    updateMarkers((markers) => markers.filter((m) => m.id !== markerId));
   }
 
-  // Store the bound handler to correctly remove it later
-  private _boundMarkersUpdatedHandler: () => void = () => {
-    // Guard against _config or hass being undefined during event firing
-    if (!this._config || !this.hass) {
-      return;
-    }
-    this._loadMarkers();
+  private _handleMarkersChanged = (): void => {
+    this._markers = loadMarkers();
     this._calculatePoints();
-    this.requestUpdate();
   };
 
   private _handleMarkerClick(point: RadarPoint): void {
@@ -393,7 +352,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
 
   private _handleMarkerDialogSave(): void {
     if (this._editingMarker) {
-      this._saveMarkers(this._editingMarker);
+      this._saveMarker(this._editingMarker);
       this._editingMarker = null;
     }
   }
@@ -1503,15 +1462,15 @@ export class RadarCard extends LitElement implements LovelaceCard {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this._loadMarkers();
+    this._markers = loadMarkers();
+    this._unsubscribeMarkers = onMarkersChanged(this._handleMarkersChanged);
     window.addEventListener('radar-card-test-animation', this._runTestAnimation);
-    window.addEventListener('radar-card-markers-updated', this._boundMarkersUpdatedHandler);
   }
 
   public disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('radar-card-test-animation', this._runTestAnimation);
-    window.removeEventListener('radar-card-markers-updated', this._boundMarkersUpdatedHandler);
+    this._unsubscribeMarkers?.();
     // A view switch detaches the card mid-animation. The pending timeout would
     // still fire on the detached element, and the d3 transitions would keep
     // ticking against nodes nobody looks at, so both are stopped here.

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../src/editor';
 import type { RadarCardEditor } from '../src/editor';
-import { HomeAssistant, RadarCardConfig } from '../src/types';
+import { CustomWindow, HomeAssistant, LovelaceCardHelpers, RadarCardConfig } from '../src/types';
 import { removedTags } from './ha-elements';
 
 // Mock the localize function
@@ -188,6 +188,39 @@ describe('RadarCardEditor', () => {
       const newConfig = pick('static');
       expect(newConfig).not.toHaveProperty('center_entity');
       expect(newConfig.location_zone_entity).toBe('');
+    });
+  });
+
+  describe('Clear all markers', () => {
+    const KEY = 'radar-card-markers';
+    const showConfirmationDialog = vi.fn();
+    const clearButton = (): HTMLElement & { disabled: boolean } =>
+      element.shadowRoot!.querySelector('.button-row ha-button')!;
+
+    beforeEach(async () => {
+      vi.spyOn(window as CustomWindow, 'loadCardHelpers').mockResolvedValue({
+        showConfirmationDialog,
+      } as unknown as LovelaceCardHelpers);
+      localStorage.setItem(KEY, JSON.stringify([{ id: '1', name: 'A', latitude: 52.5, longitude: 13.4 }]));
+      window.dispatchEvent(new StorageEvent('storage', { key: KEY }));
+      element.setConfig({ type: 'custom:radar-card', entities: [], center_entity: 'person.me', enable_markers: true });
+      await element.updateComplete;
+    });
+
+    afterEach(() => localStorage.removeItem(KEY));
+
+    it.each([
+      [false, 1],
+      [true, 0],
+    ])('asks first: answered %s leaves %i marker(s)', async (answer, left) => {
+      showConfirmationDialog.mockResolvedValue(answer);
+      expect(clearButton().disabled).toBe(false);
+      clearButton().click();
+      await vi.waitFor(() => expect(showConfirmationDialog).toHaveBeenCalled());
+      await element.updateComplete;
+
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toHaveLength(left);
+      expect(clearButton().disabled).toBe(left === 0);
     });
   });
 

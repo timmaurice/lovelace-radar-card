@@ -92,6 +92,19 @@ export interface LovelaceCardEditor extends HTMLElement {
   setConfig(config: LovelaceCardConfig): void;
 }
 
+/** What HA's `window.loadCardHelpers()` hands out, reduced to what the card uses. */
+export interface LovelaceCardHelpers {
+  createCardElement(config: LovelaceCardConfig): Promise<LovelaceCard>;
+  showConfirmationDialog(
+    element: HTMLElement,
+    params: { title: string; text: string; confirmText: string; dismissText: string; destructive: boolean },
+  ): Promise<boolean>;
+}
+
+export interface CustomWindow extends Window {
+  loadCardHelpers?: () => Promise<LovelaceCardHelpers>;
+}
+
 export interface RadarCardEntityConfig {
   entity: string;
   name?: string;

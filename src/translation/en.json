@@ -18,6 +18,8 @@
     "enable_markers": "Enable Markers",
     "markers_help": "Markers can only be enabled in 'Moving' center mode and are stored in your browser's local storage.",
     "clear_all_markers": "Clear all cached markers",
+    "clear_all_markers_title": "Clear all markers?",
+    "clear_all_markers_confirm": "This deletes the markers of every radar card in this browser. It cannot be undone.",
     "entities": "Entities",
     "entity": "Entity",
     "name": "Name (Optional)",

@@ -1,16 +1,18 @@
 import { LitElement, html, css, TemplateResult, unsafeCSS, nothing } from 'lit';
 import { property, state } from 'lit/decorators.js';
-import { HomeAssistant, LovelaceCardEditor, RadarCardConfig, RadarCardEntityConfig, RadarMarker } from './types';
-import { HexBase } from 'vanilla-colorful/lib/entrypoints/hex';
+import {
+  CustomWindow,
+  HomeAssistant,
+  LovelaceCardEditor,
+  RadarCardConfig,
+  RadarCardEntityConfig,
+  RadarMarker,
+} from './types';
 import { localize } from './localize';
+import { loadMarkers, onMarkersChanged, updateMarkers } from './marker-storage';
 import { entityDisplayName, fireEvent } from './utils';
 import editorStyles from './styles/editor.styles.scss';
 import { EDITOR_ELEMENT_NAME } from './constants';
-
-// Conditionally define the hex-color-picker to avoid registration conflicts when another card also uses it.
-if (!window.customElements.get('hex-color-picker')) {
-  window.customElements.define('hex-color-picker', class extends HexBase {});
-}
 
 interface ValueChangedEventTarget extends HTMLElement {
   configValue?: keyof RadarCardConfig | keyof RadarCardEntityConfig;
@@ -36,6 +38,7 @@ export class RadarCardEditor extends LitElement implements LovelaceCardEditor {
   @state() private _draggedIndex: number | null = null;
   @state() private _showHelpFor: Set<string> = new Set();
   @state() private _markers: RadarMarker[] = [];
+  private _unsubscribeMarkers?: () => void;
 
   public setConfig(config: RadarCardConfig): void {
     this._config = config;
@@ -43,13 +46,13 @@ export class RadarCardEditor extends LitElement implements LovelaceCardEditor {
   public disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('click', this._handleOutsideClick, { capture: true });
-    window.removeEventListener('radar-card-markers-updated', this._loadMarkers);
+    this._unsubscribeMarkers?.();
   }
 
   public connectedCallback(): void {
     super.connectedCallback();
     this._loadMarkers();
-    window.addEventListener('radar-card-markers-updated', this._loadMarkers);
+    this._unsubscribeMarkers = onMarkersChanged(this._loadMarkers);
   }
 
   protected updated(changedProperties: Map<string | number | symbol, unknown>): void {
@@ -212,24 +215,19 @@ export class RadarCardEditor extends LitElement implements LovelaceCardEditor {
   };
 
   private _loadMarkers = (): void => {
-    try {
-      const storedMarkers = localStorage.getItem('radar-card-markers');
-      if (storedMarkers) {
-        this._markers = JSON.parse(storedMarkers);
-      } else {
-        this._markers = [];
-      }
-    } catch (e) {
-      console.error('RadarCard Editor: Failed to load markers from localStorage', e);
-      this._markers = [];
-    }
+    this._markers = loadMarkers();
   };
 
-  private _clearAllMarkers(): void {
-    localStorage.removeItem('radar-card-markers');
-    // Fire an event to notify the card to update
-    window.dispatchEvent(new CustomEvent('radar-card-markers-updated'));
-    this._markers = []; // Update local state
+  private async _clearAllMarkers(): Promise<void> {
+    const { showConfirmationDialog } = await (window as CustomWindow).loadCardHelpers!();
+    const confirmed = await showConfirmationDialog(this, {
+      title: localize(this.hass, 'component.radar-card.editor.clear_all_markers_title'),
+      text: localize(this.hass, 'component.radar-card.editor.clear_all_markers_confirm'),
+      confirmText: localize(this.hass, 'component.radar-card.card.dialog.delete'),
+      dismissText: localize(this.hass, 'component.radar-card.card.dialog.cancel'),
+      destructive: true,
+    });
+    if (confirmed) updateMarkers(() => []);
   }
 
   /** Runs `action` on Enter or Space, so non-button elements behave like buttons. */
@@ -1001,8 +999,5 @@ if (!customElements.get(EDITOR_ELEMENT_NAME)) {
 declare global {
   interface HTMLElementTagNameMap {
     'radar-card-editor': RadarCardEditor;
-  }
-  interface WindowEventMap {
-    'radar-card-markers-updated': CustomEvent;
   }
 }

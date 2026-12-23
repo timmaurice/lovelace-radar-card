@@ -30,6 +30,7 @@ test.beforeAll(async () => {
             title: 'E2E editor',
             center_entity: CENTER,
             entities: [CENTER],
+            enable_markers: true,
             animation_enabled: false,
           },
         ],
@@ -83,5 +84,27 @@ test.describe('The editor in a real frontend', () => {
     });
     expect(undefinedTags).toEqual([]);
     expect(consoleErrors).toEqual([]);
+  });
+
+  test('asks before it clears the markers of every card', async ({ page }) => {
+    const stored = () => page.evaluate(() => window.localStorage.getItem('radar-card-markers'));
+    await page.goto(`/${urlPath}/0?edit=1`);
+    await expect(page.locator('radar-card ha-card')).toBeVisible({ timeout: 60_000 });
+    const markers = JSON.stringify([{ id: 'keep', name: 'Keep', latitude: 52.0, longitude: 5.0 }]);
+    await page.evaluate((value) => window.localStorage.setItem('radar-card-markers', value), markers);
+    await page.getByRole('button', { name: /^edit$/i }).click();
+
+    const editor = page.locator('radar-card-editor');
+    const clear = editor.getByRole('button', { name: 'Clear all cached markers' });
+    await clear.click();
+    const dialog = page.locator('dialog-box');
+    await expect(dialog.getByText('Clear all markers?')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog.getByText('Clear all markers?')).toBeHidden();
+    expect(await stored()).toBe(markers);
+
+    await clear.click();
+    await dialog.getByRole('button', { name: 'Delete' }).click();
+    await expect.poll(stored).toBe('[]');
   });
 });
