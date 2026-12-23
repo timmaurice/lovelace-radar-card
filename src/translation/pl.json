@@ -18,6 +18,8 @@
     "enable_markers": "Włącz markery",
     "markers_help": "Markery mogą być włączone jedynie w trybie 'W ruchu' i są przechowywane w pamięci lokalnej Twojej przeglądarki.",
     "clear_all_markers": "Wyczyść pamięć markerów",
+    "clear_all_markers_title": "Usunąć wszystkie markery?",
+    "clear_all_markers_confirm": "Spowoduje to usunięcie markerów ze wszystkich kart radaru w tej przeglądarce. Tej operacji nie można cofnąć.",
     "entities": "Encje",
     "entity": "Encja",
     "name": "Nazwa (opcjonalna)",

@@ -18,6 +18,8 @@
     "enable_markers": "Markierungen aktivieren",
     "markers_help": "Markierungen können nur im 'Beweglich'-Zentrumsmodus aktiviert werden und werden im lokalen Speicher Ihres Browsers gespeichert.",
     "clear_all_markers": "Alle zwischengespeicherten Markierungen löschen",
+    "clear_all_markers_title": "Alle Markierungen löschen?",
+    "clear_all_markers_confirm": "Das löscht die Markierungen aller Radar-Karten in diesem Browser. Es kann nicht rückgängig gemacht werden.",
     "entities": "Entitäten",
     "entity": "Entität",
     "name": "Name (Optional)",

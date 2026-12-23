@@ -1,11 +1,13 @@
 import { LitElement, TemplateResult, html, css, unsafeCSS, nothing } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import {
+  CustomWindow,
   HomeAssistant,
-  LovelaceCardConfig,
   LovelaceCard,
   LovelaceCardEditor,
+  NumberFormat,
   RadarCardConfig,
+  RadarCardEntityConfig,
   RadarMarker,
   RadarZone,
 } from './types.js';
@@ -13,7 +15,7 @@ import { max as d3Max } from 'd3-array';
 import { scaleLinear } from 'd3-scale';
 import { easeCubicOut } from 'd3-ease';
 import { localize } from './localize.js';
-import { select } from 'd3-selection';
+import { select, type BaseType, type Selection } from 'd3-selection';
 import 'd3-transition';
 import cardStyles from './styles/card.styles.scss';
 import { HexBase } from 'vanilla-colorful/lib/entrypoints/hex';
@@ -21,7 +23,8 @@ import { HexBase } from 'vanilla-colorful/lib/entrypoints/hex';
 if (!window.customElements.get('hex-color-picker')) {
   window.customElements.define('hex-color-picker', class extends HexBase {});
 }
-import { entityDisplayName, getAzimuth, getDistance, fireEvent, formatDistance } from './utils.js';
+import { entityDisplayName, getAzimuth, getDistance, fireEvent, formatDistance, toRad } from './utils.js';
+import { loadMarkers, onMarkersChanged, updateMarkers } from './marker-storage.js';
 import { ELEMENT_NAME, EDITOR_ELEMENT_NAME } from './constants.js';
 
 const RADAR_CHART_WIDTH = 220;
@@ -40,7 +43,19 @@ const GRID_RING_COUNT = 4;
 // that is acceptable because it is only ever used when there is no real distance to show.
 const MIN_RADAR_MAX_DISTANCE = 0.1;
 
-const MARKER_STORAGE_KEY = 'radar-card-markers';
+/** State the chart does not draw from: a change to nothing else needs no redraw. */
+const CHART_INDEPENDENT_STATE = new Set<PropertyKey>(['_tooltip', '_chooser', '_editingMarker', '_isTestingAnimation']);
+
+/** Chart position of a point `radius` units from the centre at a compass bearing. */
+function polar(radius: number, azimuth: number): { x: number; y: number } {
+  const angle = toRad(azimuth - 90);
+  return { x: radius * Math.cos(angle), y: radius * Math.sin(angle) };
+}
+
+function polarTranslate(radius: number, azimuth: number): string {
+  const { x, y } = polar(radius, azimuth);
+  return `translate(${x}, ${y})`;
+}
 
 declare global {
   interface Window {
@@ -53,14 +68,6 @@ declare global {
       getEntitySuggestion?: (hass: HomeAssistant, entityId: string) => { config: Record<string, unknown> } | null;
     }[];
   }
-}
-
-interface LovelaceCardHelpers {
-  createCardElement(config: LovelaceCardConfig): Promise<LovelaceCard>;
-}
-
-interface CustomWindow extends Window {
-  loadCardHelpers?: () => Promise<LovelaceCardHelpers>;
 }
 
 export interface RadarPoint {
@@ -113,7 +120,12 @@ export class RadarCard extends LitElement implements LovelaceCard {
   private _testAnimationTimeout?: ReturnType<typeof setTimeout>;
   @state() private _isTestingAnimation = false;
 
-  private _runTestAnimation = (): void => {
+  private _unsubscribeMarkers?: () => void;
+
+  private _runTestAnimation = (ev: Event): void => {
+    // Every radar card on the page hears this; only the one being edited answers.
+    const { config } = (ev as CustomEvent<{ config: RadarCardConfig }>).detail;
+    if (JSON.stringify(config) !== JSON.stringify(this._config)) return;
     if (this.editMode && this._config.animation_enabled !== false) {
       this._renderRadarChart(true);
       this._isTestingAnimation = true;
@@ -128,9 +140,24 @@ export class RadarCard extends LitElement implements LovelaceCard {
     }
   };
 
-  /** The language distances and numbers are written in. */
+  /** The language dates and, unless the user's number format says otherwise, distances are written in. */
   private get _locale(): string {
     return this.hass?.locale?.language || this.hass?.language || 'en';
+  }
+
+  private get _numberStyle(): { locale: string; numberFormat?: NumberFormat } {
+    return { locale: this._locale, numberFormat: this.hass?.locale?.number_format };
+  }
+
+  /** The configured entities as objects, without entries that name no entity (an empty YAML list item). */
+  private get _entities(): RadarCardEntityConfig[] {
+    return this._config.entities
+      .map((entity) => (typeof entity === 'string' ? { entity } : entity))
+      .filter((entity) => !!entity?.entity && typeof entity.entity === 'string');
+  }
+
+  private _pointColor(point: RadarPoint): string {
+    return point.color || this._config.entity_color || 'var(--info-color)';
   }
 
   public setConfig(config: RadarCardConfig): void {
@@ -143,7 +170,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
       throw new Error('You need to define at least one entity or enable markers');
     }
     this._config = config;
-    this._loadMarkers();
+    this._markers = loadMarkers();
   }
 
   public static async getConfigElement(): Promise<LovelaceCardEditor> {
@@ -261,7 +288,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
   }
 
   private _getSinglePointTooltipContent(point: RadarPoint, distanceUnit: string): TemplateResult {
-    const distanceStr = formatDistance(point.distance, distanceUnit, { locale: this._locale });
+    const distanceStr = formatDistance(point.distance, distanceUnit, this._numberStyle);
     return html`
       <strong>${point.name || point.entity_id}</strong><br />
       ${localize(this.hass, 'component.radar-card.card.distance')}: ${distanceStr}<br />
@@ -277,7 +304,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
   }
 
   private _getPointAccessibleLabel(point: RadarPoint, distanceUnit: string): string {
-    const distanceStr = formatDistance(point.distance, distanceUnit, { locale: this._locale });
+    const distanceStr = formatDistance(point.distance, distanceUnit, this._numberStyle);
     const name = point.name || point.entity_id;
     const distanceLabel = localize(this.hass, 'component.radar-card.card.distance');
     const azimuthLabel = localize(this.hass, 'component.radar-card.card.azimuth');
@@ -335,55 +362,21 @@ export class RadarCard extends LitElement implements LovelaceCard {
     }
   }
 
-  private _loadMarkers(): void {
-    try {
-      const storedMarkers = localStorage.getItem(MARKER_STORAGE_KEY);
-      if (storedMarkers) {
-        this._markers = JSON.parse(storedMarkers);
-      } else {
-        this._markers = [];
-      }
-    } catch (e) {
-      console.error('RadarCard: Failed to load markers from localStorage', e);
-      this._markers = [];
-    }
-  }
-
-  private _saveMarkers(newOrUpdatedMarker?: RadarMarker): void {
-    try {
-      const markers = [...this._markers];
-      if (newOrUpdatedMarker) {
-        const index = markers.findIndex((m) => m.id === newOrUpdatedMarker.id);
-        if (index > -1) {
-          markers[index] = newOrUpdatedMarker;
-        } else {
-          markers.push(newOrUpdatedMarker);
-        }
-        this._markers = markers;
-      }
-      localStorage.setItem(MARKER_STORAGE_KEY, JSON.stringify(this._markers));
-      this._calculatePoints();
-      this.requestUpdate();
-      window.dispatchEvent(new CustomEvent('radar-card-markers-updated'));
-    } catch (e) {
-      console.error('RadarCard: Failed to save markers to localStorage', e);
-    }
+  private _saveMarker(marker: RadarMarker): void {
+    updateMarkers((markers) =>
+      markers.some((m) => m.id === marker.id)
+        ? markers.map((m) => (m.id === marker.id ? marker : m))
+        : [...markers, marker],
+    );
   }
 
   private _deleteMarker(markerId: string): void {
-    this._markers = this._markers.filter((m) => m.id !== markerId);
-    this._saveMarkers();
+    updateMarkers((markers) => markers.filter((m) => m.id !== markerId));
   }
 
-  // Store the bound handler to correctly remove it later
-  private _boundMarkersUpdatedHandler: () => void = () => {
-    // Guard against _config or hass being undefined during event firing
-    if (!this._config || !this.hass) {
-      return;
-    }
-    this._loadMarkers();
+  private _handleMarkersChanged = (): void => {
+    this._markers = loadMarkers();
     this._calculatePoints();
-    this.requestUpdate();
   };
 
   private _handleMarkerClick(point: RadarPoint): void {
@@ -393,7 +386,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
 
   private _handleMarkerDialogSave(): void {
     if (this._editingMarker) {
-      this._saveMarkers(this._editingMarker);
+      this._saveMarker(this._editingMarker);
       this._editingMarker = null;
     }
   }
@@ -401,20 +394,8 @@ export class RadarCard extends LitElement implements LovelaceCard {
   private _handleMarkerDialogInput(ev: Event): void {
     if (!this._editingMarker) return;
 
-    const target = ev.target as HTMLInputElement | CustomEvent;
-    const configValue = (target as HTMLInputElement).name as keyof RadarMarker;
-
-    let value;
-    if ('detail' in target) {
-      value = target.detail.value;
-    } else {
-      value = (target as HTMLInputElement).value;
-    }
-
-    this._editingMarker = {
-      ...this._editingMarker,
-      [configValue]: value,
-    };
+    const { name, value } = ev.target as HTMLInputElement;
+    this._editingMarker = { ...this._editingMarker, [name]: value };
   }
 
   private _handleMarkerDialogCancel(): void {
@@ -492,6 +473,14 @@ export class RadarCard extends LitElement implements LovelaceCard {
     const distanceUnit = this.hass.config.unit_system.length || 'km';
     const duration = this._config.animation_duration ?? 750;
     const maxDistance = this._getMaxRadarDistance(points);
+    // The end state is written once, for both cases: `animate` only decides whether a selection
+    // gets there through a transition. d3 types the two apart, but `attr` and `style` are the same.
+    const settle = <G extends BaseType, D, P extends BaseType, PD>(
+      selection: Selection<G, D, P, PD>,
+    ): Selection<G, D, P, PD> =>
+      animate
+        ? (selection.transition().duration(duration).ease(easeCubicOut) as unknown as typeof selection)
+        : selection;
 
     // Clamped: without it a point beyond a fixed `radar_max_distance` was
     // translated far outside the 220x220 viewBox, so it vanished from the chart
@@ -547,21 +536,13 @@ export class RadarCard extends LitElement implements LovelaceCard {
         (exit) => exit.remove(),
       );
 
-    if (animate) {
-      gridSelection
-        .attr('r', 0)
-        .transition()
-        .duration(duration)
-        .ease(easeCubicOut)
-        .attr('r', (d) => rScale(d));
-    } else {
-      gridSelection.attr('r', (d) => rScale(d));
-    }
+    if (animate) gridSelection.attr('r', 0);
+    settle(gridSelection).attr('r', (d) => rScale(d));
     gridSelection.style('stroke', this._config.grid_color ?? 'var(--primary-text-color)').style('opacity', 0.3);
 
     if (this._config.show_grid_labels !== false) {
       const labels = gridCircles.map((d) =>
-        formatDistance(d, distanceUnit, { removeIntegerDecimals: true, locale: this._locale }),
+        formatDistance(d, distanceUnit, { ...this._numberStyle, removeIntegerDecimals: true }),
       );
       const units = labels.map((l) => l.split(' ')[1]);
 
@@ -581,23 +562,11 @@ export class RadarCard extends LitElement implements LovelaceCard {
           return stripUnit ? label.split(' ')[0] : label;
         });
 
-      if (animate) {
-        gridLabelSelection
-          .attr('y', 0)
-          .style('opacity', 0)
-          .style('font-size', '0px')
-          .transition()
-          .duration(duration)
-          .ease(easeCubicOut)
-          .attr('y', (d) => -rScale(d))
-          .style('opacity', 0.7)
-          .style('font-size', '8px');
-      } else {
-        gridLabelSelection
-          .attr('y', (d) => -rScale(d))
-          .style('opacity', 0.7)
-          .style('font-size', '8px');
-      }
+      if (animate) gridLabelSelection.attr('y', 0).style('opacity', 0).style('font-size', '0px');
+      settle(gridLabelSelection)
+        .attr('y', (d) => -rScale(d))
+        .style('opacity', 0.7)
+        .style('font-size', '8px');
     } else {
       svg.selectAll('.grid-label').remove();
     }
@@ -618,23 +587,11 @@ export class RadarCard extends LitElement implements LovelaceCard {
       .attr('x1', 0)
       .attr('y1', 0);
 
-    if (animate) {
-      cardinalLinesSelection
-        .attr('x2', 0)
-        .attr('y2', 0)
-        .style('opacity', 0)
-        .transition()
-        .duration(duration)
-        .ease(easeCubicOut)
-        .attr('x2', (d) => rScale(maxDistance) * Math.cos((d.angle - 90) * (Math.PI / 180)))
-        .attr('y2', (d) => rScale(maxDistance) * Math.sin((d.angle - 90) * (Math.PI / 180)))
-        .style('opacity', 0.3);
-    } else {
-      cardinalLinesSelection
-        .attr('x2', (d) => rScale(maxDistance) * Math.cos((d.angle - 90) * (Math.PI / 180)))
-        .attr('y2', (d) => rScale(maxDistance) * Math.sin((d.angle - 90) * (Math.PI / 180)))
-        .style('opacity', 0.3);
-    }
+    if (animate) cardinalLinesSelection.attr('x2', 0).attr('y2', 0).style('opacity', 0);
+    settle(cardinalLinesSelection)
+      .attr('x2', (d) => polar(chartRadius, d.angle).x)
+      .attr('y2', (d) => polar(chartRadius, d.angle).y)
+      .style('opacity', 0.3);
 
     const cardinalLabelsSelection = svg
       .selectAll('.cardinal-label')
@@ -646,26 +603,12 @@ export class RadarCard extends LitElement implements LovelaceCard {
       .style('dominant-baseline', 'middle')
       .style('fill', this._config.font_color ?? this._config.grid_color ?? 'var(--primary-text-color)');
 
-    if (animate) {
-      cardinalLabelsSelection
-        .attr('x', 0)
-        .attr('y', 0)
-        .style('opacity', 0)
-        .style('font-size', '0px')
-        .transition()
-        .duration(duration)
-        .ease(easeCubicOut)
-        .attr('x', (d) => (rScale(maxDistance) + 10) * Math.cos((d.angle - 90) * (Math.PI / 180)))
-        .attr('y', (d) => (rScale(maxDistance) + 10) * Math.sin((d.angle - 90) * (Math.PI / 180)))
-        .style('opacity', 1)
-        .style('font-size', '10px');
-    } else {
-      cardinalLabelsSelection
-        .attr('x', (d) => (rScale(maxDistance) + 10) * Math.cos((d.angle - 90) * (Math.PI / 180)))
-        .attr('y', (d) => (rScale(maxDistance) + 10) * Math.sin((d.angle - 90) * (Math.PI / 180)))
-        .style('opacity', 1)
-        .style('font-size', '10px');
-    }
+    if (animate) cardinalLabelsSelection.attr('x', 0).attr('y', 0).style('opacity', 0).style('font-size', '0px');
+    settle(cardinalLabelsSelection)
+      .attr('x', (d) => polar(chartRadius + 10, d.angle).x)
+      .attr('y', (d) => polar(chartRadius + 10, d.angle).y)
+      .style('opacity', 1)
+      .style('font-size', '10px');
 
     // Zones scale unclamped, so one reaching past the outer ring would spill over
     // the square viewBox. Clip the whole zone layer to the radar's disc instead.
@@ -680,7 +623,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
       .selectAll('circle')
       .data([null])
       .join('circle')
-      .attr('r', rScale(maxDistance));
+      .attr('r', chartRadius);
 
     const zoneLayer = svg
       .selectAll('g.zone-layer')
@@ -723,39 +666,22 @@ export class RadarCard extends LitElement implements LovelaceCard {
                 .style('justify-content', 'center')
                 .style('align-items', 'center')
                 .style('opacity', '0.5')
-                .html((d) => (d.icon ? `<ha-icon icon="${d.icon}" style="--mdc-icon-size: 16px;"></ha-icon>` : '')),
+                .append('ha-icon')
+                .style('--mdc-icon-size', '16px'),
             ),
         (update) => update,
         (exit) => exit.remove(),
       );
 
-    if (animate) {
-      zoneGroup
-        .select('.zone-circle')
-        .attr('r', 0)
-        .transition()
-        .duration(duration)
-        .ease(easeCubicOut)
-        .attr('r', (d) => zoneScale(d.radius));
+    zoneGroup.select('ha-icon').attr('icon', (d) => d.icon ?? null);
 
-      zoneGroup
-        .attr('transform', 'translate(0, 0)')
-        .transition()
-        .duration(duration)
-        .ease(easeCubicOut)
-        .attr(
-          'transform',
-          (d) =>
-            `translate(${zoneScale(d.distance) * Math.cos((d.azimuth - 90) * (Math.PI / 180))}, ${Math.max(zoneScale(d.distance) * Math.sin((d.azimuth - 90) * (Math.PI / 180)), -1000)})`,
-        );
-    } else {
-      zoneGroup.attr(
-        'transform',
-        (d) =>
-          `translate(${zoneScale(d.distance) * Math.cos((d.azimuth - 90) * (Math.PI / 180))}, ${zoneScale(d.distance) * Math.sin((d.azimuth - 90) * (Math.PI / 180))})`,
-      );
-      zoneGroup.select('.zone-circle').attr('r', (d) => zoneScale(d.radius));
+    const zoneCircles = zoneGroup.select('.zone-circle');
+    if (animate) {
+      zoneCircles.attr('r', 0);
+      zoneGroup.attr('transform', 'translate(0, 0)');
     }
+    settle(zoneCircles).attr('r', (d) => zoneScale(d.radius));
+    settle(zoneGroup).attr('transform', (d) => polarTranslate(zoneScale(d.distance), d.azimuth));
 
     // Plot the pings for moving entities
     const entityPings = svg
@@ -773,8 +699,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
         (update) => update,
         (exit) => exit.remove(),
       )
-      .style('stroke', (d) => d.color || this._config.entity_color || 'var(--info-color)');
-    entityPings.attr('transform', 'translate(0,0)');
+      .style('stroke', (d) => this._pointColor(d));
 
     // Plot the entities
     const entityGroup = svg
@@ -819,7 +744,6 @@ export class RadarCard extends LitElement implements LovelaceCard {
         (update) => update,
         (exit) => exit.remove(),
       );
-    entityGroup.attr('transform', 'translate(0,0)');
 
     // Update title content for all dots (both new and existing)
     entityGroup.select('title').text((d) => this._getPointAccessibleLabel(d, distanceUnit));
@@ -836,15 +760,12 @@ export class RadarCard extends LitElement implements LovelaceCard {
             d.distance > maxDistance ? 'out-of-range' : ''
           }`,
       )
-      .style('fill', (d) => d.color || this._config.entity_color || 'var(--info-color)')
+      .style('fill', (d) => this._pointColor(d))
       // Hollow rather than solid, so a dot on the rim is readable as "further
       // away than the radar reaches" instead of "exactly at the outer ring".
       .style('fill-opacity', (d) => (d.distance > maxDistance ? 0 : 1))
-      .style('stroke', (d) =>
-        d.distance > maxDistance ? d.color || this._config.entity_color || 'var(--info-color)' : null,
-      )
+      .style('stroke', (d) => (d.distance > maxDistance ? this._pointColor(d) : null))
       .style('stroke-width', (d) => (d.distance > maxDistance ? 1.5 : null))
-      .attr('d', (d) => (d.isMarker ? 'M0,-4L4,4H-4Z' : '')) // Use path for markers
       .style('cursor', 'pointer')
       .on('mouseover', (event, d) => {
         this._showTooltip(event, d, distanceUnit);
@@ -859,9 +780,6 @@ export class RadarCard extends LitElement implements LovelaceCard {
           distanceUnit,
         );
       })
-      .on('mousemove', (event) => {
-        this._moveTooltip(event);
-      })
       .on('mouseout', () => this._hideTooltip())
       .on('blur', () => this._hideTooltip());
 
@@ -875,72 +793,23 @@ export class RadarCard extends LitElement implements LovelaceCard {
     const avatars = entityGroup.select('.entity-avatar');
 
     dots.attr('r', 3);
-    markers.attr('d', 'M0,-4L4,4H-4Z');
+    markers.attr('d', 'M0,-4L4,4H-4Z').attr('transform', (d) => `rotate(${d.azimuth})`);
 
     dots.style('display', (d) => (d.entity_picture && this._config.show_avatars ? 'none' : 'block'));
     avatars.style('display', (d) => (!d.isMarker && d.entity_picture && this._config.show_avatars ? 'block' : 'none'));
 
-    entityGroup
-      .select('.entity-avatar div')
-      .style('border', (d) => `2px solid ${d.color || this._config.entity_color || 'var(--info-color)'}`);
+    entityGroup.select('.entity-avatar div').style('border', (d) => `2px solid ${this._pointColor(d)}`);
     // null removes the attribute; an empty src would draw the broken-image icon.
     entityGroup.select('.entity-avatar img').attr('src', (d) => d.entity_picture || null);
 
-    const entityDots = entityGroup.filter((d) => !d.isMarker);
-    const entityMarkers = entityGroup.filter((d) => !!d.isMarker);
-
     if (animate) {
-      entityDots
-        .attr('transform', 'translate(0,0)') // Start at center for animation
-        .transition()
-        .duration(duration)
-        .ease(easeCubicOut)
-        .attr(
-          'transform',
-          (d) =>
-            `translate(${rScale(d.distance) * Math.cos((d.azimuth - 90) * (Math.PI / 180))}, ${rScale(d.distance) * Math.sin((d.azimuth - 90) * (Math.PI / 180))})`,
-        );
-
-      entityMarkers
-        .attr('transform', 'translate(0,0)') // Start at center for animation
-        .transition()
-        .duration(duration)
-        .ease(easeCubicOut)
-        .attr(
-          'transform',
-          (d) =>
-            `translate(${rScale(d.distance) * Math.cos((d.azimuth - 90) * (Math.PI / 180))}, ${rScale(d.distance) * Math.sin((d.azimuth - 90) * (Math.PI / 180))})`,
-        );
-      entityMarkers.select('.entity-dot').attr('transform', (d) => `rotate(${d.azimuth})`);
-
-      entityPings
-        .attr('cx', 0)
-        .attr('cy', 0)
-        .transition()
-        .duration(duration)
-        .ease(easeCubicOut)
-        .attr('transform', () => `translate(0, 0)`)
-        .attr('cx', (d) => rScale(d.distance) * Math.cos((d.azimuth - 90) * (Math.PI / 180)))
-        .attr('cy', (d) => rScale(d.distance) * Math.sin((d.azimuth - 90) * (Math.PI / 180)));
-    } else {
-      entityDots.attr(
-        'transform',
-        (d) =>
-          `translate(${rScale(d.distance) * Math.cos((d.azimuth - 90) * (Math.PI / 180))}, ${rScale(d.distance) * Math.sin((d.azimuth - 90) * (Math.PI / 180))})`,
-      );
-      entityDots.select('.entity-dot').attr('transform', null).attr('cx', null).attr('cy', null);
-
-      entityMarkers.attr(
-        'transform',
-        (d) =>
-          `translate(${rScale(d.distance) * Math.cos((d.azimuth - 90) * (Math.PI / 180))}, ${rScale(d.distance) * Math.sin((d.azimuth - 90) * (Math.PI / 180))})`,
-      );
-      entityMarkers.select('.entity-dot').attr('transform', (d) => `rotate(${d.azimuth})`);
-
-      entityPings
-        .attr('cx', (d) => rScale(d.distance) * Math.cos((d.azimuth - 90) * (Math.PI / 180)))
-        .attr('cy', (d) => rScale(d.distance) * Math.sin((d.azimuth - 90) * (Math.PI / 180)));
+      entityGroup.attr('transform', 'translate(0,0)');
+      entityPings.attr('cx', 0).attr('cy', 0);
     }
+    settle(entityGroup).attr('transform', (d) => polarTranslate(rScale(d.distance), d.azimuth));
+    settle(entityPings)
+      .attr('cx', (d) => polar(rScale(d.distance), d.azimuth).x)
+      .attr('cy', (d) => polar(rScale(d.distance), d.azimuth).y);
 
     entityGroup.on('click', (event: MouseEvent, d) =>
       this._handlePointInteraction(event, d, { clientX: event.clientX, clientY: event.clientY }),
@@ -956,8 +825,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
 
   private _activatePoint(d: RadarPoint): void {
     if (d.entity_id && !d.isMarker) {
-      const entityConf = this._config.entities.find((e) => (typeof e === 'string' ? e : e.entity) === d.entity_id);
-      const tapAction = typeof entityConf !== 'string' ? entityConf?.tap_action : undefined;
+      const tapAction = this._entities.find((e) => e.entity === d.entity_id)?.tap_action;
 
       if (tapAction && tapAction.action !== 'default') {
         // The frontend runs the action itself, so every type the action
@@ -1054,7 +922,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
             <button type="button" class="point-chooser-item" @click=${() => this._chooseCoincidentPoint(point)}>
               <span class="point-chooser-name">${point.name || point.entity_id}</span>
               <span class="point-chooser-distance"
-                >${formatDistance(point.distance, distanceUnit, { locale: this._locale })}</span
+                >${formatDistance(point.distance, distanceUnit, this._numberStyle)}</span
               >
             </button>
           `,
@@ -1090,26 +958,20 @@ export class RadarCard extends LitElement implements LovelaceCard {
               >
                 ${
                   point.isMarker
-                    ? html`<span
-                        class="legend-marker"
-                        style="border-bottom-color: ${point.color || this._config.entity_color || 'var(--info-color)'}"
-                      ></span>`
+                    ? html`<span class="legend-marker" style="border-bottom-color: ${this._pointColor(point)}"></span>`
                     : point.entity_picture && this._config.show_avatars
                       ? html`<img
                           src="${point.entity_picture}"
                           class="legend-avatar"
-                          style="border: 2px solid ${point.color || this._config.entity_color || 'var(--info-color)'};"
+                          style="border: 2px solid ${this._pointColor(point)};"
                         />`
-                      : html`<span
-                          class="legend-color"
-                          style="background-color: ${point.color || this._config.entity_color || 'var(--info-color)'}"
-                        ></span>`
+                      : html`<span class="legend-color" style="background-color: ${this._pointColor(point)}"></span>`
                 }
                 <div class="legend-text-container ${!showDistance ? 'no-distance' : ''}">
                   <span class="legend-name">${point.name}</span>${
                     showDistance
                       ? html` <span class="legend-distance"
-                          >(${formatDistance(point.distance, distanceUnit, { locale: this._locale })})</span
+                          >(${formatDistance(point.distance, distanceUnit, this._numberStyle)})</span
                         >`
                       : nothing
                   }${
@@ -1215,7 +1077,6 @@ export class RadarCard extends LitElement implements LovelaceCard {
               .color=${color || '#000000'}
               @color-changed=${(e: CustomEvent) => {
                 this._editingMarker = { ...this._editingMarker!, color: e.detail.value };
-                this.requestUpdate('_editingMarker');
               }}
             ></hex-color-picker>
           </div>
@@ -1250,13 +1111,9 @@ export class RadarCard extends LitElement implements LovelaceCard {
     const home = this._getCenterCoords();
     if (!home) return;
 
-    const normalizedEntities = this._config.entities.map((entity) =>
-      typeof entity === 'string' ? { entity } : entity,
-    );
-
     const skipped: SkippedEntity[] = [];
 
-    const entityPoints = normalizedEntities
+    const entityPoints = this._entities
       .map((entityConf): RadarPoint | null => {
         const entityId = entityConf.entity;
         const stateObj = this.hass.states[entityId];
@@ -1365,7 +1222,6 @@ export class RadarCard extends LitElement implements LovelaceCard {
           const radius = unit === 'km' ? radiusInKm : radiusInKm * 0.621371;
           return {
             entity_id: id,
-            name: entityDisplayName(this.hass, id),
             distance: zDistance,
             azimuth: zAzimuth,
             radius,
@@ -1503,15 +1359,15 @@ export class RadarCard extends LitElement implements LovelaceCard {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this._loadMarkers();
+    this._markers = loadMarkers();
+    this._unsubscribeMarkers = onMarkersChanged(this._handleMarkersChanged);
     window.addEventListener('radar-card-test-animation', this._runTestAnimation);
-    window.addEventListener('radar-card-markers-updated', this._boundMarkersUpdatedHandler);
   }
 
   public disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('radar-card-test-animation', this._runTestAnimation);
-    window.removeEventListener('radar-card-markers-updated', this._boundMarkersUpdatedHandler);
+    this._unsubscribeMarkers?.();
     // A view switch detaches the card mid-animation. The pending timeout would
     // still fire on the detached element, and the d3 transitions would keep
     // ticking against nodes nobody looks at, so both are stopped here.
@@ -1543,6 +1399,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
     if (
       previous.language !== next.language ||
       previous.locale?.language !== next.locale?.language ||
+      previous.locale?.number_format !== next.locale?.number_format ||
       previous.config?.latitude !== next.config?.latitude ||
       previous.config?.longitude !== next.config?.longitude ||
       previous.config?.unit_system?.length !== next.config?.unit_system?.length
@@ -1551,7 +1408,7 @@ export class RadarCard extends LitElement implements LovelaceCard {
     }
 
     const ids = new Set<string>();
-    for (const entity of this._config.entities) ids.add(typeof entity === 'string' ? entity : entity.entity);
+    for (const { entity } of this._entities) ids.add(entity);
     if (this._config.center_entity) ids.add(this._config.center_entity);
     if (this._config.location_zone_entity) ids.add(this._config.location_zone_entity);
     for (const id of ids) {
@@ -1607,9 +1464,11 @@ export class RadarCard extends LitElement implements LovelaceCard {
   protected updated(changedProperties: Map<string | number | symbol, unknown>): void {
     super.updated(changedProperties);
     if (this._config && this.hass) {
-      // If the only thing that changed is the testing state, don't re-render the chart.
-      // The test function itself triggers the chart animation.
-      if (changedProperties.size === 1 && changedProperties.has('_isTestingAnimation')) {
+      // Moving the mouse changes `_tooltip` on every pixel; the test function draws the chart itself.
+      if (
+        changedProperties.size > 0 &&
+        [...changedProperties.keys()].every((key) => CHART_INDEPENDENT_STATE.has(key))
+      ) {
         return;
       }
 

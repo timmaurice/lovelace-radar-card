@@ -135,6 +135,7 @@ An entity the card cannot place is never silently dropped. It is listed under th
   plotted, because a stale position drawn as a live one is worse than no position at all.
 
 Entities hidden on purpose by `hide_at_home` are not listed — that is what was asked for.
+An entry that names no entity, such as an empty list item in YAML, is ignored.
 
 With a fixed `radar_max_distance` (that is, `auto_radar_max_distance: false`), an entity further away than the
 radar reaches is drawn as a hollow dot on the outer ring rather than off the edge of the chart, and both its

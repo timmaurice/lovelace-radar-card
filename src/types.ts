@@ -10,9 +10,12 @@ export interface ActionConfig {
   [key: string]: unknown;
 }
 
+export type NumberFormat =
+  'language' | 'system' | 'comma_decimal' | 'decimal_comma' | 'quote_decimal' | 'space_comma' | 'none';
+
 export interface FrontendLocaleData {
   language: string;
-  number_format: 'comma_decimal' | 'decimal_comma' | 'space_comma' | 'system';
+  number_format: NumberFormat;
   time_format: '12' | '24' | 'system' | 'am_pm';
   // You can expand this with more properties if needed
 }
@@ -92,6 +95,19 @@ export interface LovelaceCardEditor extends HTMLElement {
   setConfig(config: LovelaceCardConfig): void;
 }
 
+/** What HA's `window.loadCardHelpers()` hands out, reduced to what the card uses. */
+export interface LovelaceCardHelpers {
+  createCardElement(config: LovelaceCardConfig): Promise<LovelaceCard>;
+  showConfirmationDialog(
+    element: HTMLElement,
+    params: { title: string; text: string; confirmText: string; dismissText: string; destructive: boolean },
+  ): Promise<boolean>;
+}
+
+export interface CustomWindow extends Window {
+  loadCardHelpers?: () => Promise<LovelaceCardHelpers>;
+}
+
 export interface RadarCardEntityConfig {
   entity: string;
   name?: string;
@@ -135,17 +151,14 @@ export interface RadarMarker {
   name: string;
   icon?: string;
   color?: string;
-  isEditing?: boolean;
 }
 
 export interface RadarZone {
   entity_id: string;
-  name: string;
   distance: number;
   azimuth: number;
   radius: number;
   icon?: string;
-  color?: string;
 }
 
 /** The parts of HA's Web Awesome `ha-dialog` (2026.3+) the card relies on. */

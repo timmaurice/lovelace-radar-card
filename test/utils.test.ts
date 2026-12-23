@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { NumberFormat } from '../src/types';
 import { entityDisplayName, formatDistance } from '../src/utils';
 
 describe('formatDistance', () => {
@@ -34,6 +35,19 @@ describe('formatDistance', () => {
 
   it('falls back to English rather than to whatever locale the machine has', () => {
     expect(formatDistance(1.3, 'km')).toBe('1.30 km');
+  });
+
+  it("lets the user's number format win over the language, as Home Assistant's own cards do", () => {
+    const write = (numberFormat: NumberFormat, locale = 'en') => formatDistance(1234.5, 'km', { locale, numberFormat });
+    expect(write('language', 'de')).toBe('1.234,50 km');
+    expect(write('comma_decimal', 'de')).toBe('1,234.50 km');
+    expect(write('decimal_comma')).toBe('1.234,50 km');
+    // Which apostrophe and which narrow space depends on the ICU version.
+    expect(write('quote_decimal')).toMatch(/^1['’]234\.50 km$/);
+    expect(write('space_comma')).toMatch(/^1\s234,50 km$/);
+    expect(write('none', 'de')).toBe('1234.50 km');
+    const system = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2 }).format(1234.5);
+    expect(write('system')).toBe(`${system} km`);
   });
 
   it('drops the decimals of a whole number when asked', () => {

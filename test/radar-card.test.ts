@@ -915,13 +915,20 @@ describe('RadarCard', () => {
         .mockImplementation(() => {});
 
       element.hass = hass;
-      element.setConfig({ ...config, animation_enabled: true });
+      const edited = { ...config, animation_enabled: true };
+      element.setConfig(edited);
       element.editMode = true;
       await element.updateComplete;
 
       renderSpy.mockClear();
 
-      window.dispatchEvent(new CustomEvent('radar-card-test-animation'));
+      // The editor of another radar card on the same dashboard.
+      window.dispatchEvent(
+        new CustomEvent('radar-card-test-animation', { detail: { config: { ...edited, title: 'Other card' } } }),
+      );
+      expect(renderSpy).not.toHaveBeenCalled();
+
+      window.dispatchEvent(new CustomEvent('radar-card-test-animation', { detail: { config: edited } }));
       expect(renderSpy).toHaveBeenCalledWith(true);
     });
   });
@@ -1197,6 +1204,49 @@ describe('RadarCard', () => {
       // Check if marker is rendered
       const markerPath = element.shadowRoot?.querySelector('path.entity-dot');
       expect(markerPath).not.toBeNull();
+    });
+
+    describe('changed in another tab', () => {
+      const marker = (name: string): RadarMarker => ({ id: name, latitude: 52.53, longitude: 13.42, name });
+      const stored = (): string[] =>
+        JSON.parse(localStorageMock.getItem('radar-card-markers') || '[]').map((m: RadarMarker) => m.name);
+      const storeBehindTheCard = (...names: string[]): void =>
+        localStorageMock.setItem('radar-card-markers', JSON.stringify(names.map(marker)));
+      const dialogButton = (selector: string): HTMLElement =>
+        element.shadowRoot!.querySelector<HTMLElement>(`ha-dialog-footer ha-button${selector}`)!;
+
+      beforeEach(async () => {
+        storeBehindTheCard('A');
+        element = document.createElement('radar-card') as RadarCard;
+        document.body.appendChild(element);
+        element.hass = hass;
+        element.setConfig({ ...config, enable_markers: true });
+        await element.updateComplete;
+        element.shadowRoot!.querySelector<HTMLElement>('.edit-marker-icon')!.click();
+        await element.updateComplete;
+      });
+
+      it('should keep the marker of the other tab when saving one', async () => {
+        storeBehindTheCard('A', 'B');
+        dialogButton('[slot="primaryAction"]').click();
+        await element.updateComplete;
+        expect(stored()).toEqual(['A', 'B']);
+      });
+
+      it('should keep the marker of the other tab when deleting one', async () => {
+        storeBehindTheCard('A', 'B');
+        dialogButton('.delete').click();
+        await element.updateComplete;
+        expect(stored()).toEqual(['B']);
+      });
+
+      it('should show the marker of the other tab without a reload', async () => {
+        storeBehindTheCard('A', 'B');
+        window.dispatchEvent(new StorageEvent('storage', { key: 'radar-card-markers' }));
+        await element.updateComplete;
+        const names = Array.from(element.shadowRoot!.querySelectorAll('.legend-name')).map((el) => el.textContent);
+        expect(names).toEqual(['A', 'B']);
+      });
     });
 
     it('should render a marker with a triangle in the legend', async () => {
@@ -1685,6 +1735,25 @@ describe('RadarCard', () => {
       expect(element.shadowRoot!.querySelectorAll('.skipped-entity')).toHaveLength(0);
     });
 
+    it('should ignore entries that name no entity', async () => {
+      hass.states['device_tracker.fine'] = {
+        entity_id: 'device_tracker.fine',
+        state: 'not_home',
+        attributes: { latitude: 52.53, longitude: 13.41, friendly_name: 'Fine' },
+      } as HassEntity;
+      const entities = [null, 'device_tracker.fine', { entity: '' }] as RadarCardConfig['entities'];
+      element = document.createElement('radar-card') as RadarCard;
+      document.body.appendChild(element);
+      element.hass = hass;
+      element.setConfig({ ...config, entities });
+      await element.updateComplete;
+      element.hass = { ...hass }; // the redraw guard reads the entries too
+      await element.updateComplete;
+
+      expect(element.shadowRoot!.querySelectorAll('g.entity-group')).toHaveLength(1);
+      expect(element.shadowRoot!.querySelector('.skipped-entities')).toBeNull();
+    });
+
     it('should keep quiet when every entity is fine', async () => {
       await setup(['device_tracker.ok']);
 
@@ -1837,7 +1906,7 @@ describe('RadarCard', () => {
 
     it("should write the distance the way the reader's language writes it", async () => {
       hass.language = 'de';
-      hass.locale = { ...hass.locale, language: 'de' };
+      hass.locale = { ...hass.locale, language: 'de', number_format: 'language' };
       hass.states['device_tracker.test_device'].attributes.latitude = 52.5317;
 
       element = document.createElement('radar-card') as RadarCard;
@@ -2083,6 +2152,20 @@ describe('RadarCard', () => {
       expect(spy).toHaveBeenCalledTimes(1);
     });
 
+    it('should not redraw while the mouse moves over the chart', async () => {
+      const spy = await mount();
+      const dot = element.shadowRoot!.querySelector('g.entity-group')!;
+      dot.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      await element.updateComplete;
+      for (let i = 0; i < 100; i++) {
+        dot.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: i, clientY: 50 }));
+        await element.updateComplete;
+      }
+      const tooltip = element.shadowRoot!.querySelector<HTMLElement>('.custom-tooltip')!;
+      expect(tooltip.style.left).toBe('94px'); // clientX 99 minus the 5px offset: it follows the mouse
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it('should redraw when the centre entity changes', async () => {
       hass.states['person.me'] = {
         entity_id: 'person.me',
@@ -2108,6 +2191,13 @@ describe('RadarCard', () => {
         config: { ...hass.config, unit_system: { length: 'mi' } },
       } as Partial<HomeAssistant>);
       expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('should redraw when the number format changes', async () => {
+      const spy = await mount();
+      await push({ locale: { ...hass.locale, number_format: 'decimal_comma' } });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(element.shadowRoot!.querySelector('.legend-distance')!.textContent).toBe('(1,16 km)');
     });
 
     it('should only follow zones when the overlay is on', async () => {
@@ -2150,10 +2240,11 @@ describe('RadarCard', () => {
         '_renderRadarChart',
       ).mockImplementation(() => {});
       element.hass = hass;
-      element.setConfig({ ...config, animation_enabled: true, animation_duration: 500 });
+      const edited = { ...config, animation_enabled: true, animation_duration: 500 };
+      element.setConfig(edited);
       await element.updateComplete;
 
-      window.dispatchEvent(new Event('radar-card-test-animation'));
+      window.dispatchEvent(new CustomEvent('radar-card-test-animation', { detail: { config: edited } }));
       await element.updateComplete;
 
       element.remove();
@@ -2352,6 +2443,32 @@ describe('RadarCard', () => {
         expect(r).toBeCloseTo(120, 0);
         expect(Math.abs(y) - r).toBeCloseTo(30, 0);
       });
+    });
+
+    it('should follow a changed zone icon and take it as plain text', async () => {
+      const park = hass.states['zone.park'];
+      const withIcon = (icon?: string): HomeAssistant['states'] => ({
+        ...hass.states,
+        'device_tracker.tester': {
+          entity_id: 'device_tracker.tester',
+          state: 'not_home',
+          attributes: { latitude: 52.55, longitude: 13.41 },
+        },
+        'zone.park': { ...park, attributes: { ...park.attributes, icon } },
+      });
+      element = document.createElement('radar-card') as RadarCard;
+      document.body.appendChild(element);
+      element.hass = { ...hass, states: withIcon('mdi:tree') };
+      element.setConfig({ ...config, entities: ['device_tracker.tester'], show_zones: true });
+      await element.updateComplete;
+      const icon = () => element.shadowRoot!.querySelector('g.zone-group ha-icon')!.getAttribute('icon');
+      expect(icon()).toBe('mdi:tree');
+
+      for (const next of ['mdi:pine-tree', 'mdi:"quoted"', undefined]) {
+        element.hass = { ...hass, states: withIcon(next) };
+        await element.updateComplete;
+        expect(icon()).toBe(next ?? null);
+      }
     });
 
     it('should ignore home assistant zones natively when explicitly deactivated', async () => {

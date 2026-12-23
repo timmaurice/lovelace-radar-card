@@ -18,6 +18,8 @@
     "enable_markers": "Activer les marqueurs",
     "markers_help": "Les marqueurs ne peuvent être activés qu'en mode centre 'Mobile' et sont stockés dans le stockage local de votre navigateur.",
     "clear_all_markers": "Effacer tous les marqueurs en cache",
+    "clear_all_markers_title": "Effacer tous les marqueurs ?",
+    "clear_all_markers_confirm": "Cela supprime les marqueurs de toutes les cartes radar dans ce navigateur. Cette action est irréversible.",
     "entities": "Entités",
     "entity": "Entité",
     "name": "Nom (Optionnel)",
