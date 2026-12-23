@@ -2126,6 +2126,20 @@ describe('RadarCard', () => {
       expect(spy).toHaveBeenCalledTimes(1);
     });
 
+    it('should not redraw while the mouse moves over the chart', async () => {
+      const spy = await mount();
+      const dot = element.shadowRoot!.querySelector('g.entity-group')!;
+      dot.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      await element.updateComplete;
+      for (let i = 0; i < 100; i++) {
+        dot.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: i, clientY: 50 }));
+        await element.updateComplete;
+      }
+      const tooltip = element.shadowRoot!.querySelector<HTMLElement>('.custom-tooltip')!;
+      expect(tooltip.style.left).toBe('94px'); // clientX 99 minus the 5px offset: it follows the mouse
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it('should redraw when the centre entity changes', async () => {
       hass.states['person.me'] = {
         entity_id: 'person.me',

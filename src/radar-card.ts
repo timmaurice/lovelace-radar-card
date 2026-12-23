@@ -41,6 +41,9 @@ const GRID_RING_COUNT = 4;
 // that is acceptable because it is only ever used when there is no real distance to show.
 const MIN_RADAR_MAX_DISTANCE = 0.1;
 
+/** State the chart does not draw from: a change to nothing else needs no redraw. */
+const CHART_INDEPENDENT_STATE = new Set<PropertyKey>(['_tooltip', '_chooser', '_editingMarker', '_isTestingAnimation']);
+
 declare global {
   interface Window {
     customCards?: {
@@ -818,9 +821,6 @@ export class RadarCard extends LitElement implements LovelaceCard {
           distanceUnit,
         );
       })
-      .on('mousemove', (event) => {
-        this._moveTooltip(event);
-      })
       .on('mouseout', () => this._hideTooltip())
       .on('blur', () => this._hideTooltip());
 
@@ -1566,9 +1566,11 @@ export class RadarCard extends LitElement implements LovelaceCard {
   protected updated(changedProperties: Map<string | number | symbol, unknown>): void {
     super.updated(changedProperties);
     if (this._config && this.hass) {
-      // If the only thing that changed is the testing state, don't re-render the chart.
-      // The test function itself triggers the chart animation.
-      if (changedProperties.size === 1 && changedProperties.has('_isTestingAnimation')) {
+      // Moving the mouse changes `_tooltip` on every pixel; the test function draws the chart itself.
+      if (
+        changedProperties.size > 0 &&
+        [...changedProperties.keys()].every((key) => CHART_INDEPENDENT_STATE.has(key))
+      ) {
         return;
       }
 
